@@ -21,7 +21,7 @@
 <button id="prepare">Prepare split &amp; show output information</button><progress id="progress" class="hidden"></progress><p id="status" role="status" aria-live="polite"></p></section>
 <section class="card hidden" id="results"><span class="step">PREPARATION COMPLETE</span><h2>Output information</h2><div class="grid"><div class="stat"><small>Original file size</small><strong id="originalSize"></strong></div><div class="stat"><small>Source units</small><strong id="count"></strong></div><div class="stat"><small>Required output files</small><strong id="parts"></strong></div><div class="stat"><small>Combined output size</small><strong id="total"></strong></div></div><div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th><th>Source units</th><th>Download</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <section class="card hidden" id="export"><span class="step">STEP 02</span><h2>Export the split files</h2><p>Download a ZIP archive, individual files, or choose a destination folder in supported browsers.</p><div class="note">Processing happens in your browser. Libraries load from a CDN; this version requires internet access to load them. Original files are not intentionally uploaded.</div><button id="zip">Download ZIP archive</button><button id="folder" class="secondary">Choose destination folder &amp; export</button><p id="exportStatus" role="status"></p></section>
-<footer>File Splitter · Local browser processing · File utilities</footer></main>
+<footer>File Splitter · Local browser processing · File utilities · v1.1</footer></main>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);let outputs=[],busy=false;
@@ -45,8 +45,89 @@ if(type==='pdf'){if(!window.PDFLib)throw Error('PDF library did not load.');cons
 if(!['docx','pptx'].includes(type))throw Error('Unsupported format. Convert legacy Office files to DOCX or PPTX.');if(!window.JSZip)throw Error('ZIP library did not load.');const src=await JSZip.loadAsync(buf);const read=async(z,p)=>{const f=z.file(p);if(!f)throw Error('Missing Office package part: '+p);return parse(await f.async('string'))};
 const pack=async z=>z.generateAsync({type:'blob',mimeType:mime[type],compression:'DEFLATE'});
 if(type==='docx'){const path='word/document.xml',doc=await read(src,path),body=all(doc,'body')[0];if(!body)throw Error('Word document has no body.');const blocks=Array.from(body.children).filter(x=>x.localName!=='sectPr');return {count:blocks.length,unit:'body blocks',make:async(a,b)=>{const z=await JSZip.loadAsync(buf),x=await read(z,path),bd=all(x,'body')[0];Array.from(bd.children).filter(e=>e.localName!=='sectPr').forEach((e,i)=>{if(i<a||i>=b)e.remove()});z.file(path,serializer.serializeToString(x));return pack(z)}}}
-const pp='ppt/presentation.xml',rp='ppt/_rels/presentation.xml.rels',p=await read(src,pp);const ns='http://schemas.openxmlformats.org/officeDocument/2006/relationships';const list=all(p,'sldIdLst')[0];if(!list)throw Error('Presentation has no slides.');const slides=Array.from(list.children).filter(x=>x.localName==='sldId');return {count:slides.length,unit:'slides',make:async(a,b)=>{const z=await JSZip.loadAsync(buf),x=await read(z,pp),rel=await read(z,rp),ct=await read(z,'[Content_Types].xml');const ids=Array.from(all(x,'sldIdLst')[0].children).filter(e=>e.localName==='sldId');const removed=new Set();ids.forEach((e,i)=>{if(i<a||i>=b){removed.add(e.getAttributeNS(ns,'id')||Array.from(e.attributes).find(t=>t.localName==='id'&&t.namespaceURI)?.value);e.remove()}});for(const el of all(x,'custShowLst'))el.remove();for(const el of all(x,'sectionLst'))el.remove();for(const r of all(rel,'Relationship')){if(!removed.has(r.getAttribute('Id')))continue;const target=r.getAttribute('Target');const path=target.startsWith('/')?target.slice(1):'ppt/'+target;const norm=[];for(const q of path.split('/')){if(q==='..')norm.pop();else if(q!=='.')norm.push(q)}const name=norm.join('/');z.remove(name);const j=name.lastIndexOf('/');z.remove(name.slice(0,j+1)+'_rels/'+name.slice(j+1)+'.rels');for(const o of all(ct,'Override'))if(o.getAttribute('PartName')==='/'+name)o.remove();r.remove()}z.file(pp,serializer.serializeToString(x));z.file(rp,serializer.serializeToString(rel));z.file('[Content_Types].xml',serializer.serializeToString(ct));return pack(z)}}}
-async function prepare(){if(busy)return;invalidate();const f=$('file').files[0],size=$('mode').value==='size',n=Number($('limit').value);if(!f){$('status').textContent='Select a file first.';return}if(!Number.isFinite(n)||n<=0||(!size&&!Number.isInteger(n))||(size&&n<0.01)){$('status').textContent='Enter a valid positive limit.';return}controls(true);show('progress',true);$('progress').removeAttribute('value');try{const a=await adapter(f);if(!a.count)throw Error('The file contains no splittable units.');const limit=Math.floor(n*1e6);let start=0,parts=[];while(start<a.count){$('status').textContent='Preparing '+a.unit+' '+(start+1)+' of '+a.count+'...';$('progress').max=a.count;$('progress').value=start;let end,blob;if(!size){end=Math.min(a.count,start+n);blob=await a.make(start,end)}else{end=start+1;blob=await a.make(start,end);if(blob.size>limit)throw Error('A single '+a.unit+' unit plus file overhead exceeds the limit at unit '+end+'. Increase the limit.');let lo=end,hi=a.count;while(lo<hi){const mid=Math.ceil((lo+hi)/2),candidate=await a.make(start,mid);if(candidate.size<=limit){lo=mid;blob=candidate}else hi=mid-1;}end=lo;}parts.push({blob,start,end});start=end;await new Promise(r=>setTimeout(r,0))}outputs=parts.map((p,i)=>({...p,name:stem(f)+'_part_'+String(i+1).padStart(Math.max(3,String(parts.length).length),'0')+'.'+ext(f)}));$('originalSize').textContent=bytes(f.size);$('count').textContent=a.count+' '+a.unit;$('parts').textContent=outputs.length;$('total').textContent=bytes(outputs.reduce((s,p)=>s+p.blob.size,0));$('rows').replaceChildren();for(const p of outputs){const tr=document.createElement('tr');for(const t of [p.name,bytes(p.blob.size),(p.start+1)+'–'+p.end]){const td=document.createElement('td');td.textContent=t;tr.append(td)}const td=document.createElement('td'),btn=document.createElement('button');btn.className='secondary';btn.textContent='Download';btn.onclick=()=>save(p.blob,p.name);td.append(btn);tr.append(td);$('rows').append(tr)}show('results',true);show('export',true);$('status').textContent='Prepared successfully. '+(size?'Each output is within the selected size limit.':'');}catch(e){outputs=[];$('status').textContent='Error: '+e.message}finally{controls(false);show('progress',false)}}
+const pp='ppt/presentation.xml',rp='ppt/_rels/presentation.xml.rels',p=await read(src,pp);
+const ns='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const list=all(p,'sldIdLst')[0];if(!list)throw Error('Presentation has no slides.');
+const slides=Array.from(list.children).filter(x=>x.localName==='sldId');
+const relId=e=>e.getAttributeNS(ns,'id')||Array.from(e.attributes).find(t=>t.localName==='id'&&t.namespaceURI)?.value;
+const relPath=part=>{if(!part)return '_rels/.rels';const j=part.lastIndexOf('/');return part.slice(0,j+1)+'_rels/'+part.slice(j+1)+'.rels'};
+function targetPath(z,part,target){
+  const raw=target.split('#')[0];if(!raw)return part;
+  const prefix=raw.startsWith('/')?'':part.slice(0,part.lastIndexOf('/')+1);
+  const path=[];
+  for(const q of (prefix+raw).split('/')){if(!q||q==='.')continue;if(q==='..'){if(!path.length)throw Error('Invalid package relationship path.');path.pop()}else path.push(q)}
+  const name=path.join('/');if(z.file(name))return name;
+  try{const decoded=decodeURIComponent(name);if(z.file(decoded))return decoded}catch{}
+  return name;
+}
+async function prunePresentation(z,removed){
+  const keep=new Set(['[Content_Types].xml']),visited=new Set(),queue=[''];
+  while(queue.length){
+    const part=queue.pop();if(visited.has(part))continue;visited.add(part);
+    if(part){if(!z.file(part))throw Error('Missing referenced PowerPoint resource: '+part);keep.add(part)}
+    const relname=relPath(part);if(!z.file(relname))continue;
+    keep.add(relname);const doc=await read(z,relname);let changed=false;const removedIds=new Set();
+    for(const r of all(doc,'Relationship')){
+      if(r.getAttribute('TargetMode')==='External')continue;
+      const dest=targetPath(z,part,r.getAttribute('Target'));
+      if(removed.has(dest)||(!part&&r.getAttribute('Type').endsWith('/thumbnail'))){
+        removedIds.add(r.getAttribute('Id'));r.remove();changed=true;continue;
+      }
+      if(!z.file(dest))throw Error('Missing referenced PowerPoint resource: '+dest);
+      if(!visited.has(dest))queue.push(dest);
+    }
+    if(changed){
+      z.file(relname,serializer.serializeToString(doc));
+      if(part&&part.endsWith('.xml')&&removedIds.size){
+        const x=await read(z,part);let dirty=false;
+        for(const e of Array.from(x.getElementsByTagName('*'))){
+          const attrs=Array.from(e.attributes).filter(t=>t.namespaceURI&&t.namespaceURI.endsWith('/relationships')&&removedIds.has(t.value));
+          if(!attrs.length)continue;
+          if(['hlinkClick','hlinkMouseOver'].includes(e.localName)){e.remove();dirty=true}
+          else {for(const t of attrs)e.removeAttributeNode(t);dirty=true}
+        }
+        if(dirty)z.file(part,serializer.serializeToString(x));
+      }
+    }
+  }
+  for(const name of Object.keys(z.files))if(!z.files[name].dir&&!keep.has(name))z.remove(name);
+  const ct=await read(z,'[Content_Types].xml');
+  for(const o of all(ct,'Override')){const dest=targetPath(z,'',o.getAttribute('PartName'));if(!keep.has(dest))o.remove()}
+  z.file('[Content_Types].xml',serializer.serializeToString(ct));
+}
+return {count:slides.length,unit:'slides',make:async(a,b)=>{
+  const z=await JSZip.loadAsync(buf),x=await read(z,pp),rel=await read(z,rp);
+  const ids=Array.from(all(x,'sldIdLst')[0].children).filter(e=>e.localName==='sldId');
+  const removedIds=new Set(),removedParts=new Set(),selectedParts=[];
+  ids.forEach((e,i)=>{if(i<a||i>=b){removedIds.add(relId(e));e.remove()}});
+  for(const el of all(x,'custShowLst'))el.remove();for(const el of all(x,'sectionLst'))el.remove();
+  for(const r of all(rel,'Relationship')){
+    if(!r.getAttribute('Type').endsWith('/slide'))continue;
+    const name=targetPath(z,pp,r.getAttribute('Target'));
+    if(removedIds.has(r.getAttribute('Id'))){removedParts.add(name);r.remove()}else selectedParts.push(name);
+  }
+  // Keep only slide masters used by selected slides, when all their layouts can be resolved.
+  const masters=new Set();let complete=selectedParts.length===b-a;
+  for(const part of selectedParts){
+    if(!z.file(relPath(part))){complete=false;continue}
+    const sr=await read(z,relPath(part)),lr=all(sr,'Relationship').find(e=>e.getAttribute('Type').endsWith('/slideLayout'));
+    if(!lr){complete=false;continue}
+    const layout=targetPath(z,part,lr.getAttribute('Target'));
+    if(!z.file(relPath(layout))){complete=false;continue}
+    const lrel=await read(z,relPath(layout)),mr=all(lrel,'Relationship').find(e=>e.getAttribute('Type').endsWith('/slideMaster'));
+    if(!mr){complete=false;continue}
+    masters.add(targetPath(z,layout,mr.getAttribute('Target')));
+  }
+  if(complete&&masters.size){
+    const unused=new Set();
+    for(const r of all(rel,'Relationship'))if(r.getAttribute('Type').endsWith('/slideMaster')&&!masters.has(targetPath(z,pp,r.getAttribute('Target')))){unused.add(r.getAttribute('Id'));r.remove()}
+    for(const e of all(x,'sldMasterId'))if(unused.has(relId(e)))e.remove();
+  }
+  z.file(pp,serializer.serializeToString(x));z.file(rp,serializer.serializeToString(rel));
+  await prunePresentation(z,removedParts);
+  return pack(z);
+}}}
+async function prepare(){if(busy)return;invalidate();const f=$('file').files[0],size=$('mode').value==='size',n=Number($('limit').value);if(!f){$('status').textContent='Select a file first.';return}if(!Number.isFinite(n)||n<=0||(!size&&!Number.isInteger(n))||(size&&n<0.01)){$('status').textContent='Enter a valid positive limit.';return}controls(true);show('progress',true);$('progress').removeAttribute('value');try{const a=await adapter(f);if(!a.count)throw Error('The file contains no splittable units.');const limit=Math.floor(n*1e6);let start=0,parts=[];while(start<a.count){$('status').textContent='Preparing '+a.unit+' '+(start+1)+' of '+a.count+'...';$('progress').max=a.count;$('progress').value=start;let end,blob;if(!size){end=Math.min(a.count,start+n);blob=await a.make(start,end)}else{end=start+1;blob=await a.make(start,end);if(blob.size>limit)throw Error('Unit '+end+' ('+a.unit+') needs '+bytes(blob.size)+' including necessary file resources. Your limit is '+bytes(limit)+'. Set the limit to at least '+(Math.ceil(blob.size/10000)/100).toFixed(2)+' MB, split by unit count, or reduce large embedded media in the source file.');let lo=end,hi=a.count;while(lo<hi){const mid=Math.ceil((lo+hi)/2),candidate=await a.make(start,mid);if(candidate.size<=limit){lo=mid;blob=candidate}else hi=mid-1;}end=lo;}parts.push({blob,start,end});start=end;await new Promise(r=>setTimeout(r,0))}outputs=parts.map((p,i)=>({...p,name:stem(f)+'_part_'+String(i+1).padStart(Math.max(3,String(parts.length).length),'0')+'.'+ext(f)}));$('originalSize').textContent=bytes(f.size);$('count').textContent=a.count+' '+a.unit;$('parts').textContent=outputs.length;$('total').textContent=bytes(outputs.reduce((s,p)=>s+p.blob.size,0));$('rows').replaceChildren();for(const p of outputs){const tr=document.createElement('tr');for(const t of [p.name,bytes(p.blob.size),(p.start+1)+'–'+p.end]){const td=document.createElement('td');td.textContent=t;tr.append(td)}const td=document.createElement('td'),btn=document.createElement('button');btn.className='secondary';btn.textContent='Download';btn.onclick=()=>save(p.blob,p.name);td.append(btn);tr.append(td);$('rows').append(tr)}show('results',true);show('export',true);$('status').textContent='Prepared successfully. '+(size?'Each output is within the selected size limit.':'');}catch(e){outputs=[];$('status').textContent='Error: '+e.message}finally{controls(false);show('progress',false)}}
 $('prepare').onclick=prepare;
 async function makeZip(){if(!window.JSZip)throw Error('ZIP library did not load.');const z=new JSZip();for(const p of outputs)z.file(p.name,p.blob);return z.generateAsync({type:'blob',compression:'STORE'})}
 $('zip').onclick=async()=>{if(busy||!outputs.length)return;controls(true);try{save(await makeZip(),stem($('file').files[0])+'_split.zip');$('exportStatus').textContent='ZIP download started.'}catch(e){$('exportStatus').textContent=e.message}finally{controls(false)}};
